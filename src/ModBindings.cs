@@ -152,9 +152,6 @@ namespace PeglinKeybinds
             }
         }
 
-        /// <summary>Owner name for clash messages: "Peglin Quick Restart: Restart".</summary>
-        public static string Owner(ModKeyRow row) => BindingRows.Humanize((row.Keyboard ?? row.Controller).PluginName) + ": " + row.Label;
-
         private static string Pretty(string keyName)
         {
             if (keyName.StartsWith("Alpha") && keyName.Length == 6)

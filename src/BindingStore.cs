@@ -124,7 +124,17 @@ namespace PeglinKeybinds
             {
                 if (IsUserAssignable(map.categoryId))
                 {
-                    saved[new MapKey(type, hardware, map.categoryId, map.layoutId).ToString()] = map.ToXmlString();
+                    string xml;
+                    try
+                    {
+                        xml = map.ToXmlString();
+                    }
+                    catch (Exception e)
+                    {
+                        Plugin.Log.LogWarning($"Rewired couldn't convert a {controller.name} map to XML: {e.Message}");
+                        xml = "";
+                    }
+                    saved[new MapKey(type, hardware, map.categoryId, map.layoutId).ToString()] = xml;
                 }
             }
             if (saved.Count == 0)
@@ -132,12 +142,15 @@ namespace PeglinKeybinds
                 Plugin.Log.LogWarning($"Not saving {controller.name}: it has no bindings in a player-editable category yet.");
                 return;
             }
-            Forget(controller, write: false);
-            foreach (var entry in saved)
+            List<string> failed = BindingFile.ReplaceController(Maps, MapKey.ControllerPrefix(type, hardware), saved);
+            foreach (string key in failed)
             {
-                Maps[entry.Key] = entry.Value;
+                Plugin.Log.LogWarning($"Couldn't convert {controller.name}'s map ({key}) for saving; keeping what was saved for it before.");
             }
-            Write();
+            if (failed.Count < saved.Count)
+            {
+                Write();
+            }
         }
 
         /// <summary>Drops this controller's saved maps, e.g. after resetting it to defaults.</summary>

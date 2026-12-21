@@ -12,7 +12,7 @@ namespace PeglinKeybinds
         // BepInEx names the config file after the GUID, so this gives BepInEx/config/PeglinKeybinds.cfg.
         public const string Guid = "PeglinKeybinds";
         public const string Name = "PeglinKeybinds";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         internal static ManualLogSource Log;
 

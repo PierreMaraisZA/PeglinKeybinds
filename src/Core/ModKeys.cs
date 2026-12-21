@@ -172,6 +172,12 @@ namespace PeglinKeybinds.Core
         }
 
         /// <summary>
+        /// Who owns a mod key in clash messages: "Peglin Quick Restart: Restart". Built from the setting alone, never
+        /// from the row label, so a controller-only row ("Restart (Controller)") doesn't clash with itself.
+        /// </summary>
+        public static string Owner(ModKeySetting setting) => BindingRows.Humanize(setting.PluginName) + ": " + Label(setting.Key);
+
+        /// <summary>
         /// A row name from the setting name: "RestartKey" -> "Restart", "ControllerRestartButton" -> "Restart",
         /// "Toggle GUI Key" -> "Toggle GUI".
         /// </summary>

@@ -93,6 +93,10 @@ namespace PeglinKeybinds
         private TMP_Text _stickyLabel;
         private TMP_Text _stickyFirstColumn;
         private GameObject _scrolledFor;
+        // The cell a page jump selected. The game stays in mouse mode until a second key press, so the list still
+        // has to scroll to it.
+        private GameObject _pagedTo;
+        private int _pagedColumn;
         private float? _scrollGoal;
         private Button _resetButton;
         private readonly List<Behaviour> _bottomTriggers = new List<Behaviour>();
@@ -639,6 +643,7 @@ namespace PeglinKeybinds
             gameObject.SetActive(true);
             _scrollGoal = null;
             _scrolledFor = null;
+            _pagedTo = null;
             if (_scroll != null)
             {
                 _scroll.verticalNormalizedPosition = 1f;
@@ -901,7 +906,7 @@ namespace PeglinKeybinds
         {
             ModKeySetting setting = view.ModSetting(column);
             KeyCode key = ModBindings.Current(setting);
-            view.Clashes[column] = setting == null ? new List<string>() : clashes.ClashesFor(ModBindings.ClashId(setting), ModBindings.Owner(view.Mod), true);
+            view.Clashes[column] = setting == null ? new List<string>() : clashes.ClashesFor(ModBindings.ClashId(setting), ModKeys.Owner(setting), true);
             Sprite icon = key == KeyCode.None ? null
                 : ModKeys.IsJoystickKey(key.ToString()) ? PromptIcons.IconForPadLabel(BindingLoader.GamePlayer, ModKeys.JoystickButtonLabel(key.ToString()))
                 : PromptIcons.IconForKey(key);
@@ -969,7 +974,7 @@ namespace PeglinKeybinds
             }
             foreach (ModKeySetting setting in _modSettings)
             {
-                index.Add(ModBindings.ClashId(setting), BindingRows.Humanize(setting.PluginName) + ": " + ModKeys.Label(setting.Key), true);
+                index.Add(ModBindings.ClashId(setting), ModKeys.Owner(setting), true);
             }
             return index;
         }
@@ -1022,20 +1027,91 @@ namespace PeglinKeybinds
             return aem.elementType == ControllerElementType.Button ? ClashIndex.PadId(PromptNames.ElementLabel(aem.elementIdentifierName)) : null;
         }
 
+        /// <summary>The cell to select in a row: the one in <paramref name="column"/>, else the other, else none.</summary>
+        private Selectable Cell(int row, int column)
+        {
+            if (row < 0 || row >= _rows.Count)
+            {
+                return null;
+            }
+            Button preferred = _rows[row].Cells[column];
+            Button other = _rows[row].Cells[1 - column];
+            return preferred.interactable ? preferred : other.interactable ? other : null;
+        }
+
+        /// <summary>LT/RT and Page Up/Page Down jump a page of rows, staying in the selected column.</summary>
+        private void UpdatePaging(Player player, GameObject selected)
+        {
+            int direction = Input.GetKeyDown(KeyCode.PageDown) ? 1 : Input.GetKeyDown(KeyCode.PageUp) ? -1 : TriggerPage(player);
+            if (direction == 0 || selected == null)
+            {
+                return;
+            }
+
+            int current = -1;
+            int column = KeyboardColumn;
+            for (int row = 0; row < _rows.Count && current < 0; row++)
+            {
+                for (int c = 0; c < 2; c++)
+                {
+                    if (_rows[row].Cells[c] != null && selected == _rows[row].Cells[c].gameObject)
+                    {
+                        current = row;
+                        column = c;
+                    }
+                }
+            }
+            if (current >= 0 && selected == _pagedTo)
+            {
+                // A jump that fell back to the other column (no controller cell in the Mouse rows, say) keeps paging
+                // in the column it started from.
+                column = _pagedColumn;
+            }
+            if (current < 0)
+            {
+                if ((_backButton == null || selected != _backButton.gameObject) && (_resetButton == null || selected != _resetButton.gameObject))
+                {
+                    return;
+                }
+                current = _rows.Count;
+            }
+
+            var selectable = new bool[_rows.Count];
+            for (int row = 0; row < _rows.Count; row++)
+            {
+                selectable[row] = Cell(row, column) != null;
+            }
+            int target = RowPaging.Jump(selectable, current, direction * RowPaging.PageSize);
+            if (target >= 0)
+            {
+                _pagedTo = Cell(target, column).gameObject;
+                _pagedColumn = column;
+                Select(_pagedTo);
+            }
+        }
+
+        /// <summary>+1 the frame RT goes down on any gamepad, -1 for LT, else 0.</summary>
+        private static int TriggerPage(Player player)
+        {
+            bool Pressed(IControllerTemplateAxis trigger) => trigger != null && trigger.value > 0.5f && trigger.valuePrev <= 0.5f;
+
+            foreach (IGamepadTemplate pad in player.controllers.GetControllerTemplates<IGamepadTemplate>())
+            {
+                if (Pressed(pad.rightTrigger))
+                {
+                    return 1;
+                }
+                if (Pressed(pad.leftTrigger))
+                {
+                    return -1;
+                }
+            }
+            return 0;
+        }
+
         /// <summary>Up/down moves within a column, left/right between the two, and the bottom row leads to Back and Reset.</summary>
         private void WireNavigation()
         {
-            Selectable Cell(int row, int column)
-            {
-                if (row < 0 || row >= _rows.Count)
-                {
-                    return null;
-                }
-                Button preferred = _rows[row].Cells[column];
-                Button other = _rows[row].Cells[1 - column];
-                return preferred.interactable ? preferred : other.interactable ? other : null;
-            }
-
             Selectable Step(int row, int column, int direction)
             {
                 for (int r = row + direction; r >= 0 && r < _rows.Count; r += direction)
@@ -1148,11 +1224,14 @@ namespace PeglinKeybinds
                 _lastSelected = selected;
             }
             else if (selected == null && _lastSelected != null && (player.GetAnyButtonDown()
-                || Mathf.Abs(player.GetAxis("UIVertical")) > 0.5f || Mathf.Abs(player.GetAxis("UIHorizontal")) > 0.5f))
+                || Mathf.Abs(player.GetAxis("UIVertical")) > 0.5f || Mathf.Abs(player.GetAxis("UIHorizontal")) > 0.5f
+                || Input.GetKeyDown(KeyCode.PageUp) || Input.GetKeyDown(KeyCode.PageDown) || TriggerPage(player) != 0))
             {
                 // Clicking empty space with the mouse drops the selection; pick it back up when keys or a pad are used.
                 Select(_lastSelected);
+                return;
             }
+            UpdatePaging(player, selected);
         }
 
         private void LateUpdate()
@@ -1173,11 +1252,12 @@ namespace PeglinKeybinds
         {
             RectTransform content = _scroll.content;
             GameObject selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
-            if (PeglinUI.ControllerSupport.ControllerInputManager.IsPointerBased)
+            if (PeglinUI.ControllerSupport.ControllerInputManager.IsPointerBased && (selected == null || selected != _pagedTo))
             {
                 // The mouse wheel and scrollbar are in charge; don't pull the list back.
                 _scrollGoal = null;
                 _scrolledFor = selected;
+                _pagedTo = null;
                 return;
             }
             if (selected != _scrolledFor)

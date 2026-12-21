@@ -30,6 +30,43 @@ namespace PeglinKeybinds.Core
             return sb.ToString();
         }
 
+        /// <summary>
+        /// Replaces every map saved under <paramref name="prefix"/> (one controller) with <paramref name="fresh"/>.
+        /// A fresh map with no XML (the serialiser failed) is never stored: the copy saved before stays instead.
+        /// Returns the keys left out that way; when every fresh map is empty, <paramref name="maps"/> is untouched.
+        /// </summary>
+        public static List<string> ReplaceController(IDictionary<string, string> maps, string prefix, IDictionary<string, string> fresh)
+        {
+            var empty = new List<string>();
+            foreach (var entry in fresh)
+            {
+                if (string.IsNullOrWhiteSpace(entry.Value))
+                {
+                    empty.Add(entry.Key);
+                }
+            }
+            empty.Sort(StringComparer.Ordinal);
+            if (empty.Count == fresh.Count)
+            {
+                return empty;
+            }
+            foreach (string key in new List<string>(maps.Keys))
+            {
+                if (key.StartsWith(prefix, StringComparison.Ordinal) && !empty.Contains(key))
+                {
+                    maps.Remove(key);
+                }
+            }
+            foreach (var entry in fresh)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.Value))
+                {
+                    maps[entry.Key] = entry.Value;
+                }
+            }
+            return empty;
+        }
+
         public static Dictionary<string, string> Read(string text) => Read(text, out _);
 
         /// <summary>As <see cref="Read(string)"/>, and reports how many lines couldn't be read so they can be mentioned.</summary>

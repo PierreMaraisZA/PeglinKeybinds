@@ -70,6 +70,93 @@ namespace PeglinKeybinds.Tests
         {
             Assert.Throws<System.ArgumentException>(() => BindingFile.Write(new Dictionary<string, string> { [key] = "x" }));
         }
+
+        private const string Pad = "Joystick|abc|";
+
+        private static Dictionary<string, string> SavedMaps() => new Dictionary<string, string>
+        {
+            [Pad + "0|0"] = "<old0/>",
+            [Pad + "1|0"] = "<old1/>",
+            [Pad + "2|0"] = "<gone/>",
+            ["Joystick|other|0|0"] = "<other/>",
+            ["Keyboard||0|0"] = "<kb/>",
+        };
+
+        [Fact]
+        public void ReplaceController_ReplacesOnlyThatController()
+        {
+            var maps = SavedMaps();
+
+            List<string> failed = BindingFile.ReplaceController(maps, Pad, new Dictionary<string, string> { [Pad + "0|0"] = "<new0/>" });
+
+            Assert.Empty(failed);
+            Assert.Equal("<new0/>", maps[Pad + "0|0"]);
+            Assert.False(maps.ContainsKey(Pad + "1|0"));
+            Assert.False(maps.ContainsKey(Pad + "2|0"));
+            Assert.Equal("<other/>", maps["Joystick|other|0|0"]);
+            Assert.Equal("<kb/>", maps["Keyboard||0|0"]);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("  ")]
+        public void ReplaceController_KeepsTheOldCopyOfAMapThatFailedToSerialise(string xml)
+        {
+            var maps = SavedMaps();
+
+            List<string> failed = BindingFile.ReplaceController(maps, Pad,
+                new Dictionary<string, string> { [Pad + "0|0"] = "<new0/>", [Pad + "1|0"] = xml });
+
+            Assert.Equal(new[] { Pad + "1|0" }, failed);
+            Assert.Equal("<new0/>", maps[Pad + "0|0"]);
+            Assert.Equal("<old1/>", maps[Pad + "1|0"]);
+            Assert.False(maps.ContainsKey(Pad + "2|0"));
+        }
+
+        [Fact]
+        public void ReplaceController_ChangesNothingWhenEveryMapFailed()
+        {
+            var maps = SavedMaps();
+
+            List<string> failed = BindingFile.ReplaceController(maps, Pad,
+                new Dictionary<string, string> { [Pad + "1|0"] = "", [Pad + "0|0"] = "" });
+
+            Assert.Equal(new[] { Pad + "0|0", Pad + "1|0" }, failed);
+            Assert.Equal(SavedMaps(), maps);
+        }
+
+        [Fact]
+        public void ReplaceController_WithNothingFreshChangesNothing()
+        {
+            var maps = SavedMaps();
+
+            Assert.Empty(BindingFile.ReplaceController(maps, Pad, new Dictionary<string, string>()));
+            Assert.Equal(SavedMaps(), maps);
+        }
+
+        [Fact]
+        public void ReplaceController_LeavesAControllerWhoseIdStartsTheSameAlone()
+        {
+            // "abc" must not wipe "abcd": the prefix ends in '|'.
+            var maps = new Dictionary<string, string> { ["Joystick|abcd|0|0"] = "<abcd/>", [Pad + "0|0"] = "<old/>" };
+
+            BindingFile.ReplaceController(maps, MapKey.ControllerPrefix("Joystick", "abc"), new Dictionary<string, string> { [Pad + "0|0"] = "<new/>" });
+
+            Assert.Equal("<abcd/>", maps["Joystick|abcd|0|0"]);
+            Assert.Equal("<new/>", maps[Pad + "0|0"]);
+        }
+
+        [Fact]
+        public void ReplaceController_FailedMapWithNoOldCopyIsNotWritten()
+        {
+            var maps = new Dictionary<string, string>();
+
+            BindingFile.ReplaceController(maps, Pad, new Dictionary<string, string> { [Pad + "0|0"] = "<a/>", [Pad + "1|0"] = "" });
+
+            Assert.Equal(new[] { Pad + "0|0" }, maps.Keys);
+            Assert.DoesNotContain("1|0=", BindingFile.Write(maps));
+        }
     }
 
     public class MapKeyTests
@@ -309,6 +396,23 @@ namespace PeglinKeybinds.Tests
             Assert.NotNull(rows[1].Controller);
         }
 
+        [Fact]
+        public void Owner_ControllerOnlyRowDoesNotClashWithItself()
+        {
+            // The row says "Zoom (Controller)", but the clash index and its lookup must use the same owner name.
+            var pad = new ModKeySetting("m", "PeglinMod", "S", "PadZoomButton", "", "JoystickButton2", "JoystickButton2");
+            var other = new ModKeySetting("o", "OtherMod", "S", "ControllerSkipButton", "", "JoystickButton2", "JoystickButton2");
+            ModKeyRow row = ModKeys.BuildSections(new[] { pad }).Single().rows.Single();
+            var index = new ClashIndex();
+            index.Add(ClashIndex.PadId("X"), ModKeys.Owner(pad), true);
+
+            Assert.Equal("Peglin Mod: Zoom", ModKeys.Owner(row.Controller));
+            Assert.Empty(index.ClashesFor(ClashIndex.PadId("X"), ModKeys.Owner(row.Controller), true));
+
+            index.Add(ClashIndex.PadId("X"), ModKeys.Owner(other), true);
+            Assert.Equal(new[] { "Other Mod: Skip" }, index.ClashesFor(ClashIndex.PadId("X"), ModKeys.Owner(row.Controller), true));
+        }
+
         [Theory]
         [InlineData("DebugMenuKey", "", false)]
         [InlineData("OpenKey", "Opens the developer console", false)]
@@ -542,6 +646,121 @@ namespace PeglinKeybinds.Tests
         public void SamePush_TheOtherHalfIsStillFree(bool positiveHalf, bool positivePush)
         {
             Assert.False(AxisDirections.SamePush(false, positiveHalf, positivePush));
+        }
+    }
+
+    public class RowPagingTests
+    {
+        private static bool[] All(int n) => Enumerable.Repeat(true, n).ToArray();
+
+        [Fact]
+        public void Jump_MovesAPageDownAndUp()
+        {
+            Assert.Equal(12, RowPaging.Jump(All(30), 2, RowPaging.PageSize));
+            Assert.Equal(2, RowPaging.Jump(All(30), 12, -RowPaging.PageSize));
+        }
+
+        [Fact]
+        public void Jump_StopsAtTheLastRow()
+        {
+            Assert.Equal(29, RowPaging.Jump(All(30), 25, 10));
+        }
+
+        [Fact]
+        public void Jump_StopsAtTheFirstRow()
+        {
+            Assert.Equal(0, RowPaging.Jump(All(30), 4, -10));
+        }
+
+        [Fact]
+        public void Jump_DoesNothingWhenAlreadyAtTheEnd()
+        {
+            Assert.Equal(-1, RowPaging.Jump(All(30), 29, 10));
+            Assert.Equal(-1, RowPaging.Jump(All(30), 0, -10));
+        }
+
+        [Fact]
+        public void Jump_FromAboveTheListOnlyGoesDown()
+        {
+            Assert.Equal(-1, RowPaging.Jump(All(30), -1, -10));
+            Assert.Equal(9, RowPaging.Jump(All(30), -1, 10));
+        }
+
+        [Fact]
+        public void Jump_NowhereToGoWhenOnlyTheCurrentRowIsSelectable()
+        {
+            var selectable = new[] { false, true, false };
+            Assert.Equal(-1, RowPaging.Jump(selectable, 1, 10));
+            Assert.Equal(-1, RowPaging.Jump(selectable, 1, -10));
+        }
+
+        [Fact]
+        public void Jump_DoesNotWrap()
+        {
+            Assert.Equal(-1, RowPaging.Jump(All(5), 4, 10));
+            Assert.Equal(-1, RowPaging.Jump(All(5), 0, -10));
+        }
+
+        [Fact]
+        public void Jump_ListShorterThanAPageGoesToTheEnd()
+        {
+            Assert.Equal(4, RowPaging.Jump(All(5), 0, 10));
+            Assert.Equal(0, RowPaging.Jump(All(5), 4, -10));
+        }
+
+        [Fact]
+        public void Jump_FromBelowTheListGoesUpAPage()
+        {
+            // On the Back button, which sits after the last row.
+            Assert.Equal(20, RowPaging.Jump(All(30), 30, -10));
+            Assert.Equal(-1, RowPaging.Jump(All(30), 30, 10));
+        }
+
+        [Fact]
+        public void Jump_FromAboveTheListGoesDownAPage()
+        {
+            Assert.Equal(9, RowPaging.Jump(All(30), -1, 10));
+        }
+
+        [Fact]
+        public void Jump_SkipsAnUnselectableTargetBackTowardsTheStart()
+        {
+            bool[] rows = All(30);
+            rows[10] = false;
+            Assert.Equal(9, RowPaging.Jump(rows, 0, 10));
+            Assert.Equal(11, RowPaging.Jump(rows, 20, -10));
+        }
+
+        [Fact]
+        public void Jump_GoesFurtherWhenNothingBetweenIsSelectable()
+        {
+            bool[] rows = { true, false, false, false, true };
+            Assert.Equal(4, RowPaging.Jump(rows, 0, 2));
+            Assert.Equal(0, RowPaging.Jump(rows, 4, -2));
+        }
+
+        [Fact]
+        public void Jump_UnselectableLastRowsStopAtTheLastSelectable()
+        {
+            bool[] rows = { true, true, true, false, false };
+            Assert.Equal(2, RowPaging.Jump(rows, 0, 10));
+            Assert.Equal(-1, RowPaging.Jump(rows, 2, 10));
+        }
+
+        [Fact]
+        public void Jump_NothingSelectableOrEmptyOrZeroStep()
+        {
+            Assert.Equal(-1, RowPaging.Jump(new[] { true, false, false }, 0, 10));
+            Assert.Equal(-1, RowPaging.Jump(new bool[0], 0, 10));
+            Assert.Equal(-1, RowPaging.Jump(null, 0, 10));
+            Assert.Equal(-1, RowPaging.Jump(All(30), 5, 0));
+        }
+
+        [Fact]
+        public void Jump_HugeStepDoesNotOverflow()
+        {
+            Assert.Equal(29, RowPaging.Jump(All(30), 5, int.MaxValue));
+            Assert.Equal(0, RowPaging.Jump(All(30), 5, int.MinValue));
         }
     }
 }
